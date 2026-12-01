@@ -634,8 +634,17 @@ def analytics_years(kind:str='needs',source:str='excel',u=Depends(auth)):
   years=[int(x['planning_year']) for x in rows(c,sql+' ORDER BY planning_year DESC',**args) if x.get('planning_year') is not None]
   return {'years':years}
 
+@app.get('/api/decision-dashboards/{kind}')
+def decision_dashboard(kind:str,department_id:str|None=None,category:str|None=None,source:str='app',year:str='all',group:str='department',resource:str='vcpu',u=Depends(auth)):
+ role(u,'BI')
+ if source not in ('app','excel') or group not in ('department','category','position'):fail('Некорректный фильтр')
+ from .decision_dashboards import dashboards
+ try:
+  with engine.connect() as c:return dashboards(c,u,kind,department_id,category,source,parse_analytics_year(year),group,resource)
+ except ValueError as e:fail(str(e))
+
 @app.get('/api/analytics/{kind}')
-def analytics(kind:str,department_id:int|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:str='all',batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category'):
+def analytics(kind:str,department_id:str|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:str='all',batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category'):
  role(u,'BI')
  selected_year=parse_analytics_year(year)
  with engine.connect() as c: return report(c,kind,u,department_id,category,source,status,selected_year,batch_id,budget_owner,cost_state,months,date_from,date_to,metric,group)
@@ -647,10 +656,10 @@ def confirm_tariff(i:int,data:dict,u=Depends(auth)):
   q(c,'UPDATE tariffs SET is_confirmed=1,confirmation_note=:n WHERE id=:i',n=note[:255],i=i);q(c,'INSERT INTO web_tariff_audit(actor_id,tariff_id,note) VALUES(:u,:i,:n)',u=u['id'],i=i,n=note)
  return {'ok':True}
 @app.get('/api/export/analytics/{kind}')
-def export_analytics(kind:str,department_id:int|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:str='all',batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category',pool_id:int|None=None):
+def export_analytics(kind:str,department_id:str|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:str='all',batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category',pool_id:int|None=None):
  role(u,'BI')
  if kind=='resources':
-  a=resources(department_id,u,pool_id);return excel_response(a['departments'],'resources.xlsx',extra_sheets={'Общий пул':a['pool'],'Фонд помощи':a['fund'],'FIFO':a['queue'],'WAF и Нейрошлюз':a['current']})
+  a=resources(int(department_id) if department_id else None,u,pool_id);return excel_response(a['departments'],'resources.xlsx',extra_sheets={'Общий пул':a['pool'],'Фонд помощи':a['fund'],'FIFO':a['queue'],'WAF и Нейрошлюз':a['current']})
  a=analytics(kind,department_id,category,source,status,u,year,batch_id,budget_owner,cost_state,months,date_from,date_to,metric,group)
  return excel_response(a['rows'],kind+'.xlsx',extra_sheets={'План-факт':a['plan_fact'],'Этапы':a['stage_history']} if kind=='requests' else {'Показатели':[dict(name=k,value=v) for k,v in a['kpis'].items()]})
 @app.get('/api/export/requests')
