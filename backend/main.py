@@ -79,7 +79,9 @@ def assign(c,r,rolecode):
   us=rows(c,"SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id AND ur.role_code='OWN' WHERE u.is_active=1 AND NOT EXISTS (SELECT 1 FROM request_items i WHERE i.request_id=:i AND NOT EXISTS (SELECT 1 FROM resource_owner_assignments a WHERE a.category=i.category AND a.user_id=u.id)) ORDER BY u.id LIMIT 1",i=r['id'])
  else: us=rows(c,'SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code=:r AND u.is_active=1 ORDER BY u.id LIMIT 1',r=rolecode)
  configured=one(c,'SELECT user_id FROM web_role_assignments WHERE role_code=:r AND department_id=:d',r=rolecode,d=r['department_id'])
- if rolecode=='OWN':
+ if rolecode=='MGR':
+  us=rows(c,"SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code='MGR' AND u.is_active=1 AND u.department_id=:d AND u.id<>:a ORDER BY u.id",d=r['department_id'],a=r['author_id'])
+ elif rolecode=='OWN':
   us=rows(c,"SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id AND ur.role_code='OWN' WHERE u.is_active=1 AND u.id<>:a AND NOT EXISTS (SELECT 1 FROM request_items i WHERE i.request_id=:i AND NOT EXISTS (SELECT 1 FROM resource_owner_assignments a WHERE a.category=i.category AND a.user_id=u.id)) ORDER BY u.id",i=r['id'],a=r['author_id'])
  else: us=rows(c,'SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code=:r AND u.is_active=1 AND u.id<>:a ORDER BY u.id',r=rolecode,a=r['author_id'])
  if configured:
@@ -159,6 +161,8 @@ def actions(c,r,u):
  if u['role_code']=='MGR':
   cfg=one(c,"SELECT user_id FROM web_role_assignments WHERE role_code='MGR' AND department_id=:d",d=r['department_id'])
   if cfg and cfg['user_id']!=u['id']:return []
+  assigned=one(c,"SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code='MGR'",i=r['id'],v=r['version_no'])
+  if not cfg and assigned and assigned['user_id']!=u['id']:return []
  if u['role_code'] in ('OWN','DIR','APR','EXE') and not one(c,'SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code=:r AND user_id=:u',i=r['id'],v=r['version_no'],r=u['role_code'],u=u['id']): return []
  return [x['code'] for x in rows(c,'SELECT code FROM workflow_transitions WHERE from_status=:s AND actor_role=:r',s=r['status'],r=u['role_code'])]
 @app.get('/api/requests/{i}')
@@ -319,7 +323,7 @@ def act(i:int,data:dict,u=Depends(auth)):
    snap=dict(request=r,items=ii,tariffs=rows(c,'SELECT s.* FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id WHERE i.request_id=:i',i=i)); q(c,'INSERT INTO request_versions VALUES(:i,:v,:t,:u,:s)',i=i,v=ver,t=stamp,u=u['id'],s=js(snap))
    ordinal={x['id']:n for n,x in enumerate(ii,1)}
    for t in snap['tariffs']:q(c,'INSERT INTO web_version_tariffs VALUES(:i,:v,:n,:t,:p,:period,:confirmed)',i=i,v=ver,n=ordinal[t['item_id']],t=t['tariff_id'],p=t['price'],period=t['period'],confirmed=t['is_confirmed'])
-   transition(c,r,u,code)
+   assign(c,r,'MGR'); transition(c,r,u,code)
   elif code=='T02': transition(c,r,u,code); assign(c,r,'OWN')
   elif code in ('T03','T04'):
    has=any(x['category']=='virtualization' for x in ii)
@@ -378,7 +382,10 @@ def act(i:int,data:dict,u=Depends(auth)):
    if not full_fact(c,i): fail('Нельзя закрыть: исполнены не все позиции',409)
    transition(c,r,u,code); q(c,'UPDATE requests SET closed_at=:t WHERE id=:i',t=now(),i=i)
   else: transition(c,r,u,code,comment)
-  queue(c); return {'status':one(c,'SELECT status FROM requests WHERE id=:i',i=i)['status']}
+  queue(c); result={'status':one(c,'SELECT status FROM requests WHERE id=:i',i=i)['status']}
+  if code in ('T01','T12'):
+   result['manager']=one(c,"SELECT u.login,u.full_name FROM request_assignments a JOIN users u ON u.id=a.user_id WHERE a.request_id=:i AND a.version_no=:v AND a.role_code='MGR'",i=i,v=r['version_no'])
+  return result
 def full_fact(c,i):
  complete=True
  for x in items(c,i):

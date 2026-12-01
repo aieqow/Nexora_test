@@ -65,6 +65,11 @@ def upload(file:UploadFile=File(...),u=Depends(auth)):
    if name in deps and isinstance(amount,(int,float)): add('vipnet','VipNet',f'A{n}:C{n}',department_id=deps[name],source_sheet=vip.title,reported_cost=amount,budget_number=budget);issue(f'VipNet A{n}:C{n}',budget,None,'Проверить номер бюджета и состав закупки')
   return {'id':batch,'message':'Потребности импортированы; текущие остатки не изменены'}
 
+@router.get('/api/imported-needs/review')
+def review_imports(u=Depends(auth)):
+ role(u,'OWN')
+ with engine.connect() as c:
+  return rows(c,"""SELECT n.*,d.name department,b.file_name FROM imported_needs n JOIN departments d ON d.id=n.department_id JOIN import_batches b ON b.id=n.batch_id WHERE EXISTS (SELECT 1 FROM resource_owner_assignments a WHERE a.category=n.category AND a.user_id=:u) ORDER BY n.batch_id DESC,n.id""",u=u['id'])
 @router.get('/api/imported-needs/mine')
 def own_imports(u=Depends(auth)):
  role(u,'INI')

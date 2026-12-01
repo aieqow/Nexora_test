@@ -19,13 +19,24 @@ def extensions(c):
   c.execute("INSERT INTO web_meta VALUES('migration_v3','1')")
   c.commit()
 
+def demo_department_heads(c):
+ # Local stand: every selectable department needs a manager. Never change existing users.
+ if c.execute("SELECT 1 FROM web_meta WHERE k='department_heads_v1'").fetchone(): return
+ for dep,name in c.execute('SELECT id,name FROM departments ORDER BY id').fetchall():
+  if c.execute("SELECT 1 FROM users u JOIN user_roles r ON r.user_id=u.id WHERE r.role_code='MGR' AND u.department_id=? AND u.is_active=1",(dep,)).fetchone(): continue
+  login='head_pc_'+str(dep)
+  if c.execute('SELECT 1 FROM users WHERE login=?',(login,)).fetchone(): continue
+  uid=c.execute('INSERT INTO users(login,password_hash,full_name,role_code,department_id,is_active) VALUES(?,?,?,?,?,1)',(login,hashpw('NexoraDemo2027!'),'Руководитель: '+name,'MGR',dep)).lastrowid
+  c.execute("INSERT INTO user_roles VALUES(?,'MGR')",(uid,))
+ c.execute("INSERT INTO web_meta VALUES('department_heads_v1','1')")
+
 def initialize():
  DB.parent.mkdir(parents=True,exist_ok=True)
  if DB.exists():
   with closing(sqlite3.connect(DB)) as c, c:
    c.execute('PRAGMA foreign_keys=ON')
    if c.execute("SELECT 1 FROM sqlite_master WHERE name='web_meta'").fetchone():
-    extensions(c);return
+    extensions(c);demo_department_heads(c);return
   raise RuntimeError('Existing database is incomplete; back it up before replacing')
  tmp=DB.with_suffix('.tmp');tmp.unlink(missing_ok=True)
  try:
@@ -45,6 +56,7 @@ CREATE TRIGGER requests_updated AFTER UPDATE ON requests BEGIN UPDATE requests S
    for ref,orig,ex in [('GEN-01 Контактное лицо',None,'Заполнить контакт'),('HW-02 Мониторы','второй монитор','Уточнить необходимость и цену'),('VM-04 Сроки',None,'Указать даты проекта'),('VPN-01 Бюджет',None,'Номера бюджетов не предоставлены; проверить состав закупки'),('LLM-01','6 × 2 млн','Нет тарифа и числовой оценки эффекта'),('NG-02 Лицензии','314 пользователей','Проверить соответствие пользователя лицензии')]:
     c.execute("INSERT INTO data_quality_issues(batch_id,source_ref,original_value,explanation,resolution) VALUES(1,?,?,?,'review_required')",(ref,orig,ex))
    extensions(c)
+   demo_department_heads(c)
    c.execute("INSERT INTO web_meta VALUES('initialized','1')")
    assert not c.execute('PRAGMA foreign_key_check').fetchall()
   os.replace(tmp,DB)

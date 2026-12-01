@@ -175,6 +175,23 @@ class Integration(unittest.TestCase):
   with self.engine.begin() as con:self.q(con,"DELETE FROM bi_department_scope WHERE user_id=(SELECT id FROM users WHERE login='bi') AND department_id<>4")
   self.assertEqual({x['department_id'] for x in self.req('bi','GET','imports/1')},{4});self.assertEqual(self.req('bi','GET','analytics/budget?source=excel&department_id=5')['rows'],[]);self.req('bi','GET','quality',status=403)
   w=openpyxl.load_workbook(BytesIO(self.req('bi','GET','export/analytics/resources?department_id=4')));self.assertEqual(w.active.max_row,2);self.assertIn('Фонд помощи',w.sheetnames)
+ def test_selected_department_routes_to_its_manager(self):
+  p=self.payload(self.eq(price=None));p['department_id']=2
+  i=self.req('requester','POST','requests',p)['id']
+  res=self.req('requester','POST',f'requests/{i}/action',dict(code='T01',version_no=0))
+  self.assertEqual(res['status'],'S02');self.assertEqual(res['manager']['login'],'head_pc_2')
+  with TestClient(self.app,headers={'X-Nexora':'1'}) as c:
+   self.assertEqual(c.post('/api/login',json={'login':'head_pc_2','password':'NexoraDemo2027!'}).status_code,200)
+   self.assertIn(i,[x['id'] for x in c.get('/api/requests').json()])
+   self.assertEqual(c.post(f'/api/requests/{i}/action',json={'code':'T02','version_no':1}).status_code,200)
+  self.req('head','GET',f'requests/{i}',status=403)
+  self.assertEqual(self.status(i),'S03')
+ def test_owner_can_review_import_without_creating_requests(self):
+  before=self.req('requester','GET','requests?source=app')
+  records=self.req('owner','GET','imported-needs/review');self.assertEqual(len(records),17)
+  self.assertEqual(len(self.req('owner','GET','quality'))>0,True)
+  self.req('requester','GET','imported-needs/review',status=403)
+  self.assertEqual(before,self.req('requester','GET','requests?source=app'))
  def test_persistence_restart_and_integrity(self):
   a=self.create(self.eq());self.act(a,'requester','T01','S02');before=self.detail(a);self.engine.dispose()
   # A separate Python process executes the same startup initialization as run.py.
