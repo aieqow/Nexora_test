@@ -67,9 +67,9 @@ def upload(file:UploadFile=File(...),u=Depends(auth)):
 
 @router.get('/api/imported-needs/review')
 def review_imports(u=Depends(auth)):
- role(u,'OWN')
+ role(u,'OWN','MGR')
  with engine.connect() as c:
-  return rows(c,"""SELECT n.*,d.name department,b.file_name FROM imported_needs n JOIN departments d ON d.id=n.department_id JOIN import_batches b ON b.id=n.batch_id WHERE EXISTS (SELECT 1 FROM resource_owner_assignments a WHERE a.category=n.category AND a.user_id=:u) ORDER BY n.batch_id DESC,n.id""",u=u['id'])
+  return rows(c,"""SELECT n.*,d.name department,b.file_name,x.request_id,r.number request_number,r.status request_status FROM imported_needs n LEFT JOIN web_import_drafts x ON x.imported_need_id=n.id LEFT JOIN requests r ON r.id=x.request_id JOIN departments d ON d.id=n.department_id JOIN import_batches b ON b.id=n.batch_id WHERE (:mgr=1 OR EXISTS (SELECT 1 FROM resource_owner_assignments a WHERE a.category=n.category AND a.user_id=:u)) ORDER BY n.batch_id DESC,n.id""",u=u['id'],mgr=int(u['role_code']=='MGR'))
 @router.get('/api/imported-needs/mine')
 def own_imports(u=Depends(auth)):
  role(u,'INI')
@@ -103,3 +103,30 @@ def create_import_draft(i:int,data:dict,u=Depends(auth)):
   q(c,'INSERT INTO web_import_drafts(imported_need_id,request_id) VALUES(:i,:r)',i=i,r=r)
   history(c,get(c,r,u),u,'import_to_draft',comment='Из опросного листа; исходная строка сохранена',changes=dict(imported_need_id=i,batch_id=n['batch_id'],source_sheet=n['source_sheet'],source_cell=n['source_cell']))
   return {'id':r,'message':'Черновик создан. Проверьте данные, заполните обязательные поля и подайте заявку.'}
+
+@router.post('/api/imported-needs/{i}/register')
+def register_need(i:int,data:dict,u=Depends(auth)):
+ from .main import submit_request,lock
+ role(u,'MGR')
+ if u['login']!='head': fail('Доступно общему руководителю',403)
+ with engine.begin() as c:
+  lock(c)
+  n=one(c,'SELECT * FROM imported_needs WHERE id=:i',i=i)
+  if not n: fail('Потребность не найдена',404)
+  existing=one(c,'SELECT request_id FROM web_import_drafts WHERE imported_need_id=:i',i=i)
+  if existing: return {'id':existing['request_id'],'message':'Заявка уже зарегистрирована'}
+  author=one(c,"SELECT * FROM users WHERE login='requester' AND is_active=1 AND role_code='INI'")
+  if not author: fail('Нет активного инициатора')
+  item={k:n[k] for k in ('category','name','qty','vcpu','ram_gb','hdd_gb','quarter','employees','reason','unit_price','reported_cost','tokens_per_employee_day','expected_effect')}
+  for k in ('qty','vcpu','ram_gb','hdd_gb','quarter','tokens_per_employee_day','expected_effect','start_date','end_date'):
+   if k in data: item[k]=data[k] or None
+  for k in ('name','employees','reason','expected_effect'):
+   if item.get(k) is not None:item[k]=str(item[k])
+  item['reason']=str(data.get('justification') or '')
+  payload=dict(department_id=n['department_id'],planning_year=n['planning_year'],contact=str(data.get('contact') or ''),justification=item['reason'],budget_number=str(data.get('budget_number') or ''),items=[item],submit=True)
+  r=save(c,payload,author,source='app',audit_actor=u)
+  q(c,'INSERT INTO web_import_drafts(imported_need_id,request_id) VALUES(:i,:r)',i=i,r=r)
+  req=get(c,r,author)
+  history(c,req,u,'import_to_draft',comment='Зарегистрировано руководителем из Excel',changes=dict(imported_need_id=i,batch_id=n['batch_id'],source_sheet=n['source_sheet'],source_cell=n['source_cell']))
+  submit_request(c,req,author,'T01',registrar=u)
+  return {'id':r,'message':'Заявка зарегистрирована и ожидает согласования'}

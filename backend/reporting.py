@@ -25,7 +25,7 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
    except ValueError: bad('Некорректная дата')
  if date_from and date_to and date_from>date_to: bad('Начало периода позже окончания')
  if kind=='requests' and source=='excel': source='all'
- if source=='excel' and status: bad('Статус применим только к заявкам')
+ 
  scope='department_id IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)'; args=dict(u=u['id'])
  if year is not None:
   scope+=' AND planning_year=:year';args['year']=year
@@ -36,7 +36,7 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
   if batch_id is not None: scope+=' AND batch_id=:batch';args['batch']=batch_id
  else: view='v_bi_item_budget'
  if source!='excel' and source!='all': scope+=' AND source_type=:source';args['source']=source
- if status: scope+=' AND status=:status';args['status']=status
+ if status and source!='excel': scope+=' AND status=:status';args['status']=status
  if category and kind!='requests': scope+=' AND category=:cat';args['cat']=category
  data=rows(c,'SELECT * FROM '+view+' WHERE '+scope,**args)
  deps={x['id']:x['name'] for x in rows(c,'SELECT * FROM departments')};current={x['department_id']:x for x in rows(c,'SELECT * FROM v_bi_current_resources')}
@@ -65,6 +65,14 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
      if p is None:continue
      p=D(str(p));done=D(str(f[k] or 0));plan.append(dict(number=x['number'],name=i['name'],unit=label,approved=p,fulfilled=done,remaining=max(D(0),p-done),percent=money(done*100/p) if p else None))
    result.append(x);continue
+  if source=='excel':
+   linked=one(c,'SELECT r.id request_id,r.number,r.status FROM web_import_drafts l JOIN requests r ON r.id=l.request_id WHERE l.imported_need_id=:i',i=x['id'])
+   if linked:
+    x.update(linked)
+    b=one(c,'SELECT * FROM v_bi_item_budget WHERE request_id=:i',i=linked['request_id']) or {}
+    for k in ('estimated_annual_cost','confirmed_cost','approved_cost','actual_cost','monthly_cost','project_period_cost'):
+     if k in b:x[k]=b[k]
+   if status and x.get('status')!=status:continue
   if source!='excel':
    i=one(c,'SELECT qty,vcpu,ram_gb,hdd_gb,reason,tokens_per_employee_day,expected_effect,quantity_basis,unit_price,budget_owner_department_id,start_date,end_date FROM request_items WHERE id=:i',i=x['item_id']);x.update(i or {});x['tokens_day_total']=x['qty']*x['tokens_per_employee_day'] if x.get('qty') is not None and x.get('tokens_per_employee_day') is not None else None
    x['reported_cost']=None;x['calculated_month']=x.get('monthly_cost')

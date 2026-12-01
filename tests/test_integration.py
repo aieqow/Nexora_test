@@ -97,6 +97,11 @@ class Integration(unittest.TestCase):
 
  def test_v3_independent_fifo(self):
   a=self.create(self.vm(2));b=self.create(self.vm(3));self.act(a,'requester','T01','S02');self.act(b,'requester','T01','S02');self.act(b,'head','T02','S03');self.act(b,'owner','T03','S06')
+ def test_executor_rejects_excess_quantity(self):
+  a=self.create(dict(self.eq(),qty=15));self.to_apr(a);self.act(a,'approver','T08','S09');self.act(a,'executor','T09','S10');x=self.detail(a)['items'][0]['id']
+  self.fact(a,x,qty=23,status=400);self.assertEqual(self.status(a),'S10');self.assertEqual(self.detail(a)['plan_fact'][0]['fulfilled'],0)
+  self.fact(a,x,qty=5);self.fact(a,x,qty=11,status=400);self.assertEqual(self.detail(a)['plan_fact'][0]['fulfilled'],5)
+  self.fact(a,x,qty=10);self.assertEqual(self.status(a),'S11');self.assertEqual(self.detail(a)['plan_fact'][0]['fulfilled'],15);self.act(a,'executor','T11','S12')
  def test_all_21_transitions_and_12_statuses(self):
   # Main non-VM route, partial execution, terminal status.
   a=self.create(self.eq());self.to_apr(a);self.act(a,'approver','T08','S09');self.act(a,'executor','T09','S10');x=self.detail(a)['items'][0]['id'];self.fact(a,x,qty=1,actual_cost=100);self.assertEqual(self.status(a),'S10');self.act(a,'executor','T11','S10',http=403);self.fact(a,x,qty=1,actual_cost=100);self.assertEqual(self.status(a),'S11');self.act(a,'executor','T11','S12')
@@ -175,17 +180,25 @@ class Integration(unittest.TestCase):
   with self.engine.begin() as con:self.q(con,"DELETE FROM bi_department_scope WHERE user_id=(SELECT id FROM users WHERE login='bi') AND department_id<>4")
   self.assertEqual({x['department_id'] for x in self.req('bi','GET','imports/1')},{4});self.assertEqual(self.req('bi','GET','analytics/budget?source=excel&department_id=5')['rows'],[]);self.req('bi','GET','quality',status=403)
   w=openpyxl.load_workbook(BytesIO(self.req('bi','GET','export/analytics/resources?department_id=4')));self.assertEqual(w.active.max_row,2);self.assertIn('Фонд помощи',w.sheetnames)
- def test_selected_department_routes_to_its_manager(self):
-  p=self.payload(self.eq(price=None));p['department_id']=2
-  i=self.req('requester','POST','requests',p)['id']
-  res=self.req('requester','POST',f'requests/{i}/action',dict(code='T01',version_no=0))
-  self.assertEqual(res['status'],'S02');self.assertEqual(res['manager']['login'],'head_pc_2')
-  with TestClient(self.app,headers={'X-Nexora':'1'}) as c:
-   self.assertEqual(c.post('/api/login',json={'login':'head_pc_2','password':'NexoraDemo2027!'}).status_code,200)
-   self.assertIn(i,[x['id'] for x in c.get('/api/requests').json()])
-   self.assertEqual(c.post(f'/api/requests/{i}/action',json={'code':'T02','version_no':1}).status_code,200)
-  self.req('head','GET',f'requests/{i}',status=403)
-  self.assertEqual(self.status(i),'S03')
+ def test_selected_department_routes_to_common_manager(self):
+  for dep in range(1,11):
+   p=self.payload(self.eq(price=None));p['department_id']=dep
+   i=self.req('requester','POST','requests',p)['id']
+   res=self.req('requester','POST',f'requests/{i}/action',dict(code='T01',version_no=0))
+   self.assertEqual(res['status'],'S02');self.assertEqual(res['manager']['login'],'head')
+   self.assertIn(i,[x['id'] for x in self.req('head','GET','requests')])
+   self.assertEqual(self.detail(i)['request']['department_id'],dep)
+   self.act(i,'head','T02','S03')
+   self.assertIn(i,[x['id'] for x in self.req('owner','GET','requests')])
+ def test_pending_manager_migration(self):
+  i=self.create(self.eq());self.act(i,'requester','T01','S02')
+  with self.engine.begin() as c:
+   self.q(c,"UPDATE request_assignments SET user_id=(SELECT id FROM users WHERE login='head_b') WHERE request_id=:i AND role_code='MGR'",i=i)
+  from backend.init_db import initialize
+  initialize();initialize()
+  self.assertIn('T02',self.detail(i,'head')['actions'])
+  self.assertEqual(sum(x['action']=='reassign_manager' for x in self.detail(i)['history']),1)
+  self.act(i,'head','T02','S03')
  def test_owner_can_review_import_without_creating_requests(self):
   before=self.req('requester','GET','requests?source=app')
   records=self.req('owner','GET','imported-needs/review');self.assertEqual(len(records),17)

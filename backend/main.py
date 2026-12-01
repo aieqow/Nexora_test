@@ -55,8 +55,9 @@ def reference(u=Depends(auth),department_id:int|None=None):
 def tariffmap(c,year):
  return {r['resource']:dict(r,price=D(str(r['price']))) for r in rows(c,'SELECT * FROM tariffs WHERE valid_from<=:d ORDER BY valid_from',d=f'{year}-01-01')}
 def accessible(c,r,u):
+ if u['role_code']=='BI': return bool(one(c,'SELECT 1 FROM bi_department_scope WHERE user_id=:u AND department_id=:d',u=u['id'],d=r['department_id']))
  if u['role_code']=='INI': return r['author_id']==u['id']
- if u['role_code']=='MGR': return r['department_id']==u['department_id'] and r['version_no']>0
+ if u['role_code']=='MGR': return r['version_no']>0 and (u['login']=='head' or bool(one(c,"SELECT user_id FROM request_assignments WHERE request_id=:i AND role_code='MGR' AND user_id=:u",i=r['id'],u=u['id'])))
  return u['role_code'] in ('OWN','DIR','APR','EXE') and bool(one(c,'SELECT user_id FROM request_assignments WHERE request_id=:i AND user_id=:u AND role_code=:r',i=r['id'],u=u['id'],r=u['role_code']))
 def get(c,i,u):
  r=one(c,'SELECT r.*,d.name department,s.title status_title FROM requests r JOIN departments d ON d.id=r.department_id JOIN request_statuses s ON s.code=r.status WHERE r.id=:i',i=i)
@@ -80,7 +81,8 @@ def assign(c,r,rolecode):
  else: us=rows(c,'SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code=:r AND u.is_active=1 ORDER BY u.id LIMIT 1',r=rolecode)
  configured=one(c,'SELECT user_id FROM web_role_assignments WHERE role_code=:r AND department_id=:d',r=rolecode,d=r['department_id'])
  if rolecode=='MGR':
-  us=rows(c,"SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code='MGR' AND u.is_active=1 AND u.department_id=:d AND u.id<>:a ORDER BY u.id",d=r['department_id'],a=r['author_id'])
+  us=rows(c,"SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code='MGR' AND u.is_active=1 AND u.login='head' AND u.id<>:a",a=r['author_id'])
+  configured=None
  elif rolecode=='OWN':
   us=rows(c,"SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id AND ur.role_code='OWN' WHERE u.is_active=1 AND u.id<>:a AND NOT EXISTS (SELECT 1 FROM request_items i WHERE i.request_id=:i AND NOT EXISTS (SELECT 1 FROM resource_owner_assignments a WHERE a.category=i.category AND a.user_id=u.id)) ORDER BY u.id",i=r['id'],a=r['author_id'])
  else: us=rows(c,'SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id WHERE ur.role_code=:r AND u.is_active=1 AND u.id<>:a ORDER BY u.id',r=rolecode,a=r['author_id'])
@@ -157,12 +159,10 @@ def listing(source:str='all',u=Depends(auth)):
  if source not in ('all','demo','app'): fail('Неизвестный источник')
  with engine.connect() as c: return [dict(r,categories=sorted({x['category'] for x in items(c,r['id'])})) for r in rows(c,'SELECT r.*,d.name department,s.title status_title,u.full_name author FROM requests r JOIN users u ON u.id=r.author_id JOIN departments d ON d.id=r.department_id JOIN request_statuses s ON s.code=r.status ORDER BY r.id DESC') if accessible(c,r,u) and (source=='all' or r['source_type']==source)]
 def actions(c,r,u):
+ if u['role_code']=='BI': return []
  if r['author_id']==u['id'] and u['role_code']!='INI': return []
  if u['role_code']=='MGR':
-  cfg=one(c,"SELECT user_id FROM web_role_assignments WHERE role_code='MGR' AND department_id=:d",d=r['department_id'])
-  if cfg and cfg['user_id']!=u['id']:return []
-  assigned=one(c,"SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code='MGR'",i=r['id'],v=r['version_no'])
-  if not cfg and assigned and assigned['user_id']!=u['id']:return []
+  if u['login']!='head' or not one(c,"SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code='MGR' AND user_id=:u",i=r['id'],v=r['version_no'],u=u['id']):return []
  if u['role_code'] in ('OWN','DIR','APR','EXE') and not one(c,'SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code=:r AND user_id=:u',i=r['id'],v=r['version_no'],r=u['role_code'],u=u['id']): return []
  return [x['code'] for x in rows(c,'SELECT code FROM workflow_transitions WHERE from_status=:s AND actor_role=:r',s=r['status'],r=u['role_code'])]
 @app.get('/api/requests/{i}')
@@ -181,7 +181,7 @@ def detail(i:int,u=Depends(auth)):
     if p is None:continue
     p=D(str(p));done=D(str(f[k] or 0));plans.append(dict(item_id=x['id'],key=k,approved=p,fulfilled=done,remaining=max(D(0),p-done),percent=money(done*100/p) if p else None))
   return dict(request=r,items=ii,availability=availability,plan_fact=plans,budget=one(c,'SELECT * FROM v_bi_request_budget WHERE request_id=:i',i=i),tariffs=rows(c,'SELECT s.*,t.resource FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id JOIN tariffs t ON t.id=s.tariff_id WHERE i.request_id=:i',i=i),position_reviews=rows(c,'SELECT * FROM web_position_reviews WHERE request_id=:i ORDER BY version_no,item_id',i=i),version_tariffs=rows(c,'SELECT s.*,t.resource FROM web_version_tariffs s JOIN tariffs t ON t.id=s.tariff_id WHERE s.request_id=:i',i=i),actions=actions(c,r,u),history=rows(c,'SELECT h.*,u.full_name FROM request_history h LEFT JOIN users u ON u.id=h.actor_id WHERE request_id=:i ORDER BY h.id DESC',i=i),versions=rows(c,'SELECT * FROM request_versions WHERE request_id=:i ORDER BY version_no DESC',i=i),facts=rows(c,'SELECT f.* FROM fulfillment_events f JOIN request_items i ON i.id=f.item_id WHERE i.request_id=:i',i=i))
-def save(c,data,u,i=None,source='app'):
+def save(c,data,u,i=None,source='app',audit_actor=None):
  role(u,'INI'); lock(c)
  dep=data.get('department_id') or u['department_id']
  if not one(c,'SELECT id FROM departments WHERE id=:d',d=dep): fail('Выберите подразделение')
@@ -243,7 +243,7 @@ def save(c,data,u,i=None,source='app'):
    ix=q(c,'INSERT INTO request_items(request_id,category,name,qty,pool_id,vcpu,ram_gb,hdd_gb,quarter,employees,unit_price,reason,item_cost,cost_month,start_date,end_date,tokens_per_employee_day,expected_effect,quantity_basis,budget_owner_department_id) VALUES(:i,:cat,:name,:qty,:pool,:v,:r,:h,:qu,:emp,:pr,:reason,:cost,:mo,:sd,:ed,:tok,:eff,:basis,:bd)',i=i,cat=cat,name=x.get('name') or '',qty=qty,pool=pool,v=v[0],r=v[1],h=v[2],qu=quarter,emp=x.get('employees'),pr=price,reason=x.get('reason') or '',cost=p['annual'],mo=p['monthly'],sd=x.get('start_date') or None,ed=x.get('end_date') or None,tok=tokens,eff=x.get('expected_effect'),basis='total' if cat in ('waf','neuro') else 'additional' if cat=='virtualization' else 'unknown',bd=5 if cat=='neuro' else u['department_id']).lastrowid
   except (ValueError,TypeError): fail('Некорректные параметры позиции')
   for t in p['tariffs']: q(c,'INSERT INTO item_tariff_snapshots VALUES(:i,:t,:p,:period,:confirmed)',i=ix,t=t['id'],p=t['price'],period=t['period'],confirmed=t['is_confirmed'])
- r=get(c,i,u); history(c,r,u,'save',changes={'before':old,'after':dict(request=r,items=items(c,i))}); return i
+ r=get(c,i,u); history(c,r,audit_actor or u,'save',changes={'before':old,'after':dict(request=r,items=items(c,i))}); return i
 @app.post('/api/requests')
 def create(data:dict,u=Depends(auth)):
  source=data.get('source_type','app')
@@ -306,6 +306,23 @@ def reserve(c,r,p,own,fund):
   v=vector(i); a=tuple(min(x,y) for x,y in zip(v,left)); b=tuple(x-y for x,y in zip(v,a)); left=[x-y for x,y in zip(left,a)]
   for source,x in [('department',a),('help_fund',b)]:
    if any(x): q(c,'INSERT INTO resource_reservations(request_id,pool_id,vcpu,ram_gb,hdd_gb,funding_source,version_no,item_id) VALUES(:i,:p,:v,:r,:h,:s,:ver,:it)',i=r['id'],p=p,v=x[0],r=x[1],h=x[2],s=source,ver=r['version_no'],it=i['id'])
+def submit_request(c,r,u,code,registrar=None):
+ i=r['id']; ii=items(c,i)
+ payload=dict(r,items=[dict(x,reported_cost=x['item_cost'] if x['category']=='vipnet' else None) for x in ii]); errors,warnings=validate(payload)
+ if any(x['category'] in ('waf','vipnet') for x in ii) and not one(c,'SELECT number FROM web_budget_numbers WHERE number=:n AND department_id=:d',n=r['budget_number'],d=r['department_id']): errors.append('Номер бюджета не найден в демонстрационном справочнике')
+ errors=list(dict.fromkeys(errors+list(field_errors(payload).values())+list(context_errors(c,payload,r['department_id']).values())))
+ if errors: fail(errors)
+ ii=refresh_prices(c,r)
+ ver=r['version_no']+1; stamp=now(); q(c,'UPDATE requests SET version_no=:v,submitted_at=:t WHERE id=:i',v=ver,t=stamp,i=i); r['version_no']=ver;r['submitted_at']=stamp
+ snap=dict(request=r,items=ii,tariffs=rows(c,'SELECT s.* FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id WHERE i.request_id=:i',i=i)); q(c,'INSERT INTO request_versions VALUES(:i,:v,:t,:u,:s)',i=i,v=ver,t=stamp,u=(registrar or u)['id'],s=js(snap))
+ ordinal={x['id']:n for n,x in enumerate(ii,1)}
+ for t in snap['tariffs']:q(c,'INSERT INTO web_version_tariffs VALUES(:i,:v,:n,:t,:p,:period,:confirmed)',i=i,v=ver,n=ordinal[t['item_id']],t=t['tariff_id'],p=t['price'],period=t['period'],confirmed=t['is_confirmed'])
+ assign(c,r,'MGR')
+ if registrar:
+  q(c,"UPDATE requests SET status='S02',current_step=1 WHERE id=:i",i=i)
+  history(c,r,registrar,'import_submit','S02',comment='Регистрация потребности из Excel руководителем')
+ else: transition(c,r,u,code)
+
 @app.post('/api/requests/{i}/action')
 def act(i:int,data:dict,u=Depends(auth)):
  with engine.begin() as c:
@@ -314,16 +331,7 @@ def act(i:int,data:dict,u=Depends(auth)):
   if type(data.get('version_no')) is not int or data.get('version_no')!=r['version_no']: fail('Версия устарела',409)
   if comment is not None and (not isinstance(comment,str) or len(comment)>2000): fail('Комментарий должен быть текстом до 2000 символов')
   if code in ('T01','T12'):
-   payload=dict(r,items=[dict(x,reported_cost=x['item_cost'] if x['category']=='vipnet' else None) for x in ii]); errors,warnings=validate(payload)
-   if any(x['category'] in ('waf','vipnet') for x in ii) and not one(c,'SELECT number FROM web_budget_numbers WHERE number=:n AND department_id=:d',n=r['budget_number'],d=r['department_id']): errors.append('Номер бюджета не найден в демонстрационном справочнике')
-   errors=list(dict.fromkeys(errors+list(field_errors(payload).values())+list(context_errors(c,payload,r['department_id']).values())))
-   if errors: fail(errors)
-   ii=refresh_prices(c,r)
-   ver=r['version_no']+1; stamp=now(); q(c,'UPDATE requests SET version_no=:v,submitted_at=:t WHERE id=:i',v=ver,t=stamp,i=i); r['version_no']=ver;r['submitted_at']=stamp
-   snap=dict(request=r,items=ii,tariffs=rows(c,'SELECT s.* FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id WHERE i.request_id=:i',i=i)); q(c,'INSERT INTO request_versions VALUES(:i,:v,:t,:u,:s)',i=i,v=ver,t=stamp,u=u['id'],s=js(snap))
-   ordinal={x['id']:n for n,x in enumerate(ii,1)}
-   for t in snap['tariffs']:q(c,'INSERT INTO web_version_tariffs VALUES(:i,:v,:n,:t,:p,:period,:confirmed)',i=i,v=ver,n=ordinal[t['item_id']],t=t['tariff_id'],p=t['price'],period=t['period'],confirmed=t['is_confirmed'])
-   assign(c,r,'MGR'); transition(c,r,u,code)
+   submit_request(c,r,u,code)
   elif code=='T02': transition(c,r,u,code); assign(c,r,'OWN')
   elif code in ('T03','T04'):
    has=any(x['category']=='virtualization' for x in ii)
@@ -423,7 +431,8 @@ def fact(i:int,data:dict,u=Depends(auth)):
     q(c,'UPDATE resource_reservations SET vcpu=vcpu-:a,ram_gb=ram_gb-:b,hdd_gb=hdd_gb-:h WHERE id=:id',**args);q(c,'UPDATE resource_reservations SET released_at=CURRENT_TIMESTAMP WHERE id=:id AND ABS(vcpu)<0.0000001 AND ABS(ram_gb)<0.0000001 AND ABS(hdd_gb)<0.0000001',**args)
     q(c,"INSERT INTO resource_allocations(department_id,pool_id,item_id,reservation_id,funding_source,vcpu,ram_gb,hdd_gb,allocated_at,source_type) VALUES(:d,:p,:it,:id,:s,:a,:b,:h,CURRENT_TIMESTAMP,:source)",source=r['source_type'],it=x['id'],s=z['funding_source'],**args)
    if any(a>D('.0000001') for a in remaining): fail('Резерв не соответствует факту',409)
-  elif qty!=int(qty) or (qty<=0 and x['qty']!=0) or sums['qty']+qty>(x['qty'] if x['qty'] is not None else 1): fail('Некорректный фактический объём')
+  elif qty!=int(qty) or (qty<=0 and x['qty']!=0): fail('Укажите положительное целое количество')
+  elif sums['qty']+qty>(x['qty'] if x['qty'] is not None else 1): fail('Факт превышает остаток утверждённого количества')
   q(c,"INSERT INTO fulfillment_events(item_id,external_key,event_type,occurred_at,qty,vcpu,ram_gb,hdd_gb,actual_cost,source_type,actor_id) VALUES(:i,:k,'allocate',:t,:q,:v,:r,:h,:co,:source,:u)",source=r['source_type'],i=x['id'],k=key,t=now(),q=qty,v=v[0],r=v[1],h=v[2],co=cost,u=u['id']);history(c,r,u,'fact',changes=data)
   if full_fact(c,i): transition(c,r,u,'T10')
   return {'status':r['status']}
@@ -453,6 +462,7 @@ def admin_settings(u=Depends(auth)):
  role(u,'ADM')
  with engine.connect() as c:
   users=rows(c,'SELECT u.id,u.login,u.full_name,u.department_id,d.name department,u.role_code,u.is_active FROM users u LEFT JOIN departments d ON d.id=u.department_id ORDER BY u.id')
+  users=[x for x in users if not (x['login'].startswith('head_pc_') or x['login'] in ('head_b','requester_b','requester_c','requester_d','requester_e'))]
   for x in users:x['roles']=[a['role_code'] for a in rows(c,'SELECT role_code FROM user_roles WHERE user_id=:i',i=x['id'])];x['bi_scope']=[a['department_id'] for a in rows(c,'SELECT department_id FROM bi_department_scope WHERE user_id=:i',i=x['id'])]
   return dict(users=users,roles=rows(c,'SELECT * FROM roles'),assignments=rows(c,'SELECT a.*,d.name department,u.full_name FROM web_role_assignments a JOIN departments d ON d.id=a.department_id JOIN users u ON u.id=a.user_id'),owners=rows(c,'SELECT a.*,u.full_name FROM resource_owner_assignments a JOIN users u ON u.id=a.user_id'),audit=rows(c,'SELECT a.id,a.action,a.details,a.created_at,u.full_name FROM web_admin_audit a JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT 100'))
 @app.post('/api/admin/users')
@@ -499,7 +509,8 @@ def admin_update_user(i:int,data:dict,u=Depends(auth)):
 @app.post('/api/admin/assignments')
 def admin_assignment(data:dict,u=Depends(auth)):
  role(u,'ADM');r=data.get('role_code');dep=data.get('department_id');uid=data.get('user_id')
- if r not in ('MGR','OWN','DIR','APR','EXE'):fail('Недопустимая роль назначения')
+ if r=='MGR':fail('На локальном стенде все заявки направляются общему руководителю head')
+ if r not in ('OWN','DIR','APR','EXE'):fail('Недопустимая роль назначения')
  with engine.begin() as c:
   x=one(c,'SELECT u.id,u.department_id FROM users u JOIN user_roles a ON a.user_id=u.id WHERE u.is_active=1 AND u.id=:i AND a.role_code=:r',i=uid,r=r)
   if not x or not one(c,'SELECT id FROM departments WHERE id=:d',d=dep) or (r=='MGR' and x['department_id']!=dep):fail('Назначение не соответствует роли или подразделению')
@@ -565,10 +576,29 @@ def deficit(department_id:int,vcpu:float=0,ram_gb:float=0,hdd_gb:float=0,u=Depen
   return dict(need=need,own=own,fund=fund,missing=missing,is_demo=True)
 @app.get('/api/quality')
 def quality(u=Depends(auth)):
- role(u,'OWN','ADM','BI')
+ role(u,'OWN','ADM','BI','MGR')
  with engine.connect() as c:
   if u['role_code']=='BI' and one(c,'SELECT COUNT(*) n FROM departments WHERE id NOT IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)',u=u['id'])['n']: fail('Глобальный журнал качества недоступен при ограниченной области BI',403)
-  return rows(c,'SELECT * FROM data_quality_issues ORDER BY id')
+  return [dict(x,can_edit=quality_allowed(u,x)) for x in rows(c,'SELECT i.*, (SELECT note FROM web_quality_reviews w WHERE w.issue_id=i.id ORDER BY w.id DESC LIMIT 1) review_note FROM data_quality_issues i ORDER BY i.id')]
+def quality_allowed(u,x):
+ ref=x['source_ref'].lower()
+ if u['role_code']=='ADM':return True
+ if u['role_code']=='MGR':return any(k in ref for k in ('gen-','hw-02','waf /','срок'))
+ if u['role_code']=='OWN':return not ref.startswith('gen-')
+ return False
+@app.post('/api/quality/{i}')
+def quality_update(i:int,data:dict,u=Depends(auth)):
+ role(u,'ADM','MGR','OWN')
+ note=data.get('note');value=data.get('working_value');status=data.get('resolution')
+ if not isinstance(note,str) or not note.strip() or len(note)>1000 or status not in ('verified','corrected','review_required') or not isinstance(value,str) or len(value)>255:fail('Укажите результат и основание')
+ with engine.begin() as c:
+  x=one(c,'SELECT * FROM data_quality_issues WHERE id=:i',i=i)
+  if not x:fail('Замечание не найдено',404)
+  if not quality_allowed(u,x):fail('Нет полномочий',403)
+  if status=='corrected' and not value.strip():fail('Укажите исправленное значение')
+  q(c,'UPDATE data_quality_issues SET working_value=COALESCE(:v,working_value),resolution=:s WHERE id=:i',v=value.strip() or None,s=status,i=i)
+  q(c,'INSERT INTO web_quality_reviews(issue_id,actor_id,note,old_value,new_value,old_status,new_status) VALUES(:i,:u,:n,:o,:v,:os,:s)',i=i,u=u['id'],n=note,o=x['working_value'],v=value.strip() or x['working_value'],os=x['resolution'],s=status)
+ return {'ok':True}
 from .reporting import report
 def parse_analytics_year(value):
  if value in (None, '', 'all', 'Все годы'):
