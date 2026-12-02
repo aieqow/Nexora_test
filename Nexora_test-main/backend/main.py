@@ -443,15 +443,20 @@ def correct_fact_price(i:int,event_id:int,data:dict,u=Depends(auth)):
  with engine.begin() as c:
   lock(c); r=get(c,i,u)
   if r['executor_id']!=u['id'] or r['status'] not in ('S10','S11','S12'): fail('Коррекция недоступна',403)
-  f=one(c,"SELECT f.* FROM fulfillment_events f JOIN request_items x ON x.id=f.item_id WHERE f.id=:e AND x.request_id=:i AND f.event_type='allocate' AND x.category<>'virtualization'",e=event_id,i=i)
-  if not f or not f['qty'] or f['qty']<=0: fail('Операция не найдена или не имеет количества')
+  f=one(c,"SELECT f.*,x.category FROM fulfillment_events f JOIN request_items x ON x.id=f.item_id WHERE f.id=:e AND x.request_id=:i AND f.event_type='allocate'",e=event_id,i=i)
+  if not f: fail('Операция не найдена')
   note=str(data.get('note') or '').strip()
   if not note or len(note)>1000: fail('Укажите основание исправления')
-  if data.get('unit_price') in (None,''): fail('Укажите цену единицы')
-  try: amount=fulfillment_cost({'unit_price':data['unit_price']},D(str(f['qty'])))
+  try:
+   if f['category']=='virtualization':
+    amount=fulfillment_cost({**data,**{k:f[k] for k in KEYS}},None,True)
+   elif f['qty'] and f['qty']>0:
+    amount=fulfillment_cost({'unit_price':data.get('unit_price')},D(str(f['qty'])))
+   else: amount=fulfillment_cost({'actual_cost':data.get('actual_cost')},None)
+   if amount is None: raise ValueError('Укажите стоимость')
   except ValueError as e: fail(str(e))
   q(c,'UPDATE fulfillment_events SET actual_cost=:a WHERE id=:e',a=amount,e=event_id)
-  history(c,r,u,'actual_cost',comment=note,changes=dict(event_id=event_id,old_actual_cost=f['actual_cost'],actual_cost=amount,unit_price=data['unit_price']))
+  history(c,r,u,'actual_cost',comment=note,changes=dict(event_id=event_id,old_actual_cost=f['actual_cost'],actual_cost=amount,unit_price=data.get('unit_price'),resource_prices={k:data.get('price_'+k) for k in KEYS}))
   return {'ok':True}
 @app.post('/api/requests/{i}/cost')
 def add_cost(i:int,data:dict,u=Depends(auth)):

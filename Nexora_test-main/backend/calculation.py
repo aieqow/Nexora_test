@@ -10,6 +10,17 @@ def num(x):
 def money(x): return x.quantize(D('.01'),rounding=ROUND_HALF_UP)
 def fulfillment_cost(data, qty, is_vm=False):
  # Legacy actual_cost is an operation total; new unit_price is per unit.
+ if is_vm and any(data.get('price_'+k) not in ('',None) for k in KEYS):
+  if data.get('actual_cost') not in ('',None) or data.get('unit_price') not in ('',None): raise ValueError('Укажите только тарифы ресурсов')
+  total=D(0)
+  for k in KEYS:
+   amount=num(data.get(k) or 0); raw=data.get('price_'+k)
+   if amount and raw in ('',None): raise ValueError('Укажите цену каждого выдаваемого ресурса')
+   if raw not in ('',None):
+    price=num(raw)
+    if price!=money(price): raise ValueError('Цена: до двух знаков после запятой')
+    total+=amount*price
+  return money(num(total))
  unit=data.get('unit_price')
  total=data.get('actual_cost')
  if unit not in ('',None):
