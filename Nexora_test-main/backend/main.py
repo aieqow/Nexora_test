@@ -166,6 +166,18 @@ def actions(c,r,u):
   if u['login']!='head' or not one(c,"SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code='MGR' AND user_id=:u",i=r['id'],v=r['version_no'],u=u['id']):return []
  if u['role_code'] in ('OWN','DIR','APR','EXE') and not one(c,'SELECT user_id FROM request_assignments WHERE request_id=:i AND version_no=:v AND role_code=:r AND user_id=:u',i=r['id'],v=r['version_no'],r=u['role_code'],u=u['id']): return []
  return [x['code'] for x in rows(c,'SELECT code FROM workflow_transitions WHERE from_status=:s AND actor_role=:r',s=r['status'],r=u['role_code'])]
+def execution_facts(c,i):
+ facts=rows(c,'SELECT f.* FROM fulfillment_events f JOIN request_items i ON i.id=f.item_id WHERE i.request_id=:i ORDER BY f.id',i=i)
+ by_key={f['external_key']:f for f in facts}; by_id={f['id']:f for f in facts}
+ for h in rows(c,"SELECT action,changes FROM request_history WHERE request_id=:i AND action IN ('fact','actual_cost') ORDER BY id",i=i):
+  try: d=json.loads(h['changes'] or '{}')
+  except (ValueError,TypeError): continue
+  if not isinstance(d,dict): continue
+  f=by_key.get(d.get('external_key')) if h['action']=='fact' else by_id.get(d.get('event_id'))
+  if f is None: continue
+  prices={k:d.get('price_'+k) for k in KEYS} if h['action']=='fact' else d.get('resource_prices') or {}
+  f['resource_prices']={k:v for k,v in prices.items() if v not in (None,'')}
+ return facts
 @app.get('/api/requests/{i}')
 def detail(i:int,u=Depends(auth)):
  with engine.connect() as c:
@@ -181,7 +193,7 @@ def detail(i:int,u=Depends(auth)):
     p=a['approved_'+k];p=1 if p is None and x['category']=='vipnet' else p
     if p is None:continue
     p=D(str(p));done=D(str(f[k] or 0));plans.append(dict(item_id=x['id'],key=k,approved=p,fulfilled=done,remaining=max(D(0),p-done),percent=money(done*100/p) if p else None))
-  return dict(request=r,items=ii,availability=availability,plan_fact=plans,budget=one(c,'SELECT * FROM v_bi_request_budget WHERE request_id=:i',i=i),tariffs=rows(c,'SELECT s.*,t.resource FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id JOIN tariffs t ON t.id=s.tariff_id WHERE i.request_id=:i',i=i),position_reviews=rows(c,'SELECT * FROM web_position_reviews WHERE request_id=:i ORDER BY version_no,item_id',i=i),version_tariffs=rows(c,'SELECT s.*,t.resource FROM web_version_tariffs s JOIN tariffs t ON t.id=s.tariff_id WHERE s.request_id=:i',i=i),actions=actions(c,r,u),history=rows(c,'SELECT h.*,u.full_name FROM request_history h LEFT JOIN users u ON u.id=h.actor_id WHERE request_id=:i ORDER BY h.id DESC',i=i),versions=rows(c,'SELECT * FROM request_versions WHERE request_id=:i ORDER BY version_no DESC',i=i),facts=rows(c,'SELECT f.* FROM fulfillment_events f JOIN request_items i ON i.id=f.item_id WHERE i.request_id=:i',i=i))
+  return dict(request=r,items=ii,availability=availability,plan_fact=plans,budget=one(c,'SELECT * FROM v_bi_request_budget WHERE request_id=:i',i=i),tariffs=rows(c,'SELECT s.*,t.resource FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id JOIN tariffs t ON t.id=s.tariff_id WHERE i.request_id=:i',i=i),position_reviews=rows(c,'SELECT * FROM web_position_reviews WHERE request_id=:i ORDER BY version_no,item_id',i=i),version_tariffs=rows(c,'SELECT s.*,t.resource FROM web_version_tariffs s JOIN tariffs t ON t.id=s.tariff_id WHERE s.request_id=:i',i=i),actions=actions(c,r,u),history=rows(c,'SELECT h.*,u.full_name FROM request_history h LEFT JOIN users u ON u.id=h.actor_id WHERE request_id=:i ORDER BY h.id DESC',i=i),versions=rows(c,'SELECT * FROM request_versions WHERE request_id=:i ORDER BY version_no DESC',i=i),facts=execution_facts(c,i))
 def save(c,data,u,i=None,source='app',audit_actor=None):
  role(u,'INI'); lock(c)
  dep=data.get('department_id') or u['department_id']
@@ -416,6 +428,7 @@ def fact(i:int,data:dict,u=Depends(auth)):
    return {'status':r['status']}
   try:
    v=vector(data) if x['category']=='virtualization' else (D(0),)*3; qty=num(data.get('qty') or 0) if x['category']!='virtualization' else None; cost=fulfillment_cost(data,qty,x['category']=='virtualization')
+   if x['category']=='virtualization' and any(v) and cost is None: raise ValueError('Укажите фактические цены всех выдаваемых ресурсов')
   except ValueError as e: fail(str(e))
   sums=one(c,'SELECT COALESCE(SUM(vcpu),0) vcpu,COALESCE(SUM(ram_gb),0) ram_gb,COALESCE(SUM(hdd_gb),0) hdd_gb,COALESCE(SUM(qty),0) qty FROM fulfillment_events WHERE item_id=:i',i=x['id'])
   if x['category']=='virtualization':
