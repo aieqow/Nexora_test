@@ -205,6 +205,17 @@ class Integration(unittest.TestCase):
   self.assertEqual(len(self.req('owner','GET','quality'))>0,True)
   self.req('requester','GET','imported-needs/review',status=403)
   self.assertEqual(before,self.req('requester','GET','requests?source=app'))
+ def test_completed_quality_review_is_not_actionable_again(self):
+  records=self.req('owner','GET','quality')
+  issue=next(x for x in records if x['can_edit'])
+  result=self.req('owner','POST',f"quality/{issue['id']}",dict(working_value='',resolution='verified',note='Проверено по исходному опросному листу'))
+  self.assertTrue(result['ok'])
+  refreshed=self.req('owner','GET','quality')
+  updated=next(x for x in refreshed if x['id']==issue['id'])
+  self.assertEqual(updated['resolution'],'verified')
+  self.assertFalse(updated['can_edit'])
+  self.req('owner','POST',f"quality/{issue['id']}",dict(working_value='',resolution='verified',note='Повторная проверка'),status=403)
+
  def test_persistence_restart_and_integrity(self):
   a=self.create(self.eq());self.act(a,'requester','T01','S02');before=self.detail(a);self.engine.dispose()
   # A separate Python process executes the same startup initialization as run.py.

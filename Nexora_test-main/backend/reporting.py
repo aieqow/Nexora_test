@@ -21,6 +21,7 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
  try: departments={int(v) for v in str(department_id).split(',')} if department_id else set()
  except ValueError: bad('Некорректное подразделение')
  if status and status not in {f'S{i:02}' for i in range(1,13)}: bad('Неизвестный статус')
+ if status and kind!='requests' and source=='excel': bad('У исходных потребностей из Excel нет статуса заявки; снимите фильтр статуса или выберите рабочие заявки')
  if months is not None and not 1<=months<=12: bad('Период от 1 до 12 месяцев')
  if group not in ('category','department','position'): bad('Неизвестная группировка')
  if budget_owner not in (None,'it','department'): bad('Неизвестный владелец бюджета')

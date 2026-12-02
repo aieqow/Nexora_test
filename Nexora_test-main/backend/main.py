@@ -55,7 +55,8 @@ def reference(u=Depends(auth),department_id:int|None=None):
 def tariffmap(c,year):
  return {r['resource']:dict(r,price=D(str(r['price']))) for r in rows(c,'SELECT * FROM tariffs WHERE valid_from<=:d ORDER BY valid_from',d=f'{year}-01-01')}
 def accessible(c,r,u):
- if u['role_code']=='BI': return bool(one(c,'SELECT 1 FROM bi_department_scope WHERE user_id=:u AND department_id=:d',u=u['id'],d=r['department_id']))
+ # BI sees aggregate analytics, not individual request cards or personal request data.
+ if u['role_code']=='BI': return False
  if u['role_code']=='INI': return r['author_id']==u['id']
  if u['role_code']=='MGR': return r['version_no']>0 and (u['login']=='head' or bool(one(c,"SELECT user_id FROM request_assignments WHERE request_id=:i AND role_code='MGR' AND user_id=:u",i=r['id'],u=u['id'])))
  return u['role_code'] in ('OWN','DIR','APR','EXE') and bool(one(c,'SELECT user_id FROM request_assignments WHERE request_id=:i AND user_id=:u AND role_code=:r',i=r['id'],u=u['id'],r=u['role_code']))
@@ -414,7 +415,7 @@ def fact(i:int,data:dict,u=Depends(auth)):
    if old['item_id']!=x['id']: fail('Ключ уже использован',409)
    return {'status':r['status']}
   try:
-   v=vector(data) if x['category']=='virtualization' else (D(0),)*3; qty=num(data.get('qty') or 0) if x['category']!='virtualization' else None; cost=money(num(data['actual_cost'])) if data.get('actual_cost') not in ('',None) else None
+   v=vector(data) if x['category']=='virtualization' else (D(0),)*3; qty=num(data.get('qty') or 0) if x['category']!='virtualization' else None; cost=fulfillment_cost(data,qty,x['category']=='virtualization')
   except ValueError as e: fail(str(e))
   sums=one(c,'SELECT COALESCE(SUM(vcpu),0) vcpu,COALESCE(SUM(ram_gb),0) ram_gb,COALESCE(SUM(hdd_gb),0) hdd_gb,COALESCE(SUM(qty),0) qty FROM fulfillment_events WHERE item_id=:i',i=x['id'])
   if x['category']=='virtualization':
@@ -436,6 +437,22 @@ def fact(i:int,data:dict,u=Depends(auth)):
   q(c,"INSERT INTO fulfillment_events(item_id,external_key,event_type,occurred_at,qty,vcpu,ram_gb,hdd_gb,actual_cost,source_type,actor_id) VALUES(:i,:k,'allocate',:t,:q,:v,:r,:h,:co,:source,:u)",source=r['source_type'],i=x['id'],k=key,t=now(),q=qty,v=v[0],r=v[1],h=v[2],co=cost,u=u['id']);history(c,r,u,'fact',changes=data)
   if full_fact(c,i): transition(c,r,u,'T10')
   return {'status':r['status']}
+@app.post('/api/requests/{i}/fact/{event_id}/price')
+def correct_fact_price(i:int,event_id:int,data:dict,u=Depends(auth)):
+ role(u,'EXE')
+ with engine.begin() as c:
+  lock(c); r=get(c,i,u)
+  if r['executor_id']!=u['id'] or r['status'] not in ('S10','S11','S12'): fail('Коррекция недоступна',403)
+  f=one(c,"SELECT f.* FROM fulfillment_events f JOIN request_items x ON x.id=f.item_id WHERE f.id=:e AND x.request_id=:i AND f.event_type='allocate' AND x.category<>'virtualization'",e=event_id,i=i)
+  if not f or not f['qty'] or f['qty']<=0: fail('Операция не найдена или не имеет количества')
+  note=str(data.get('note') or '').strip()
+  if not note or len(note)>1000: fail('Укажите основание исправления')
+  if data.get('unit_price') in (None,''): fail('Укажите цену единицы')
+  try: amount=fulfillment_cost({'unit_price':data['unit_price']},D(str(f['qty'])))
+  except ValueError as e: fail(str(e))
+  q(c,'UPDATE fulfillment_events SET actual_cost=:a WHERE id=:e',a=amount,e=event_id)
+  history(c,r,u,'actual_cost',comment=note,changes=dict(event_id=event_id,old_actual_cost=f['actual_cost'],actual_cost=amount,unit_price=data['unit_price']))
+  return {'ok':True}
 @app.post('/api/requests/{i}/cost')
 def add_cost(i:int,data:dict,u=Depends(auth)):
  role(u,'EXE')
@@ -581,6 +598,9 @@ def quality(u=Depends(auth)):
   if u['role_code']=='BI' and one(c,'SELECT COUNT(*) n FROM departments WHERE id NOT IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)',u=u['id'])['n']: fail('Глобальный журнал качества недоступен при ограниченной области BI',403)
   return [dict(x,can_edit=quality_allowed(u,x)) for x in rows(c,'SELECT i.*, (SELECT note FROM web_quality_reviews w WHERE w.issue_id=i.id ORDER BY w.id DESC LIMIT 1) review_note FROM data_quality_issues i ORDER BY i.id')]
 def quality_allowed(u,x):
+ # Завершённые проверки не должны снова предлагаться как требующие действия.
+ if x.get('resolution') in ('verified','corrected'):
+  return False
  ref=x['source_ref'].lower()
  if u['role_code']=='ADM':return True
  if u['role_code']=='MGR':return any(k in ref for k in ('gen-','hw-02','waf /','срок'))

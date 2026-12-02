@@ -8,6 +8,18 @@ def num(x):
   a=D(str(x)); assert a.is_finite() and 0<=a<=D('1000000000'); return a
  except (InvalidOperation,AssertionError,ValueError,TypeError): raise ValueError('Некорректное число: '+str(x))
 def money(x): return x.quantize(D('.01'),rounding=ROUND_HALF_UP)
+def fulfillment_cost(data, qty, is_vm=False):
+ # Legacy actual_cost is an operation total; new unit_price is per unit.
+ unit=data.get('unit_price')
+ total=data.get('actual_cost')
+ if unit not in ('',None):
+  if is_vm or qty is None or qty<=0: raise ValueError('Цена единицы требует положительного количества; для ВМ укажите общую сумму')
+  if total not in ('',None): raise ValueError('Укажите либо цену единицы, либо общую сумму')
+  price=num(unit)
+  if price!=money(price): raise ValueError('Цена единицы: не более двух знаков после запятой')
+  return money(num(price*qty))
+ return money(num(total)) if total not in ('',None) else None
+
 def vector(i): return tuple(num(i.get(k) or 0) for k in KEYS)
 def months_from_dates(i):
  try:
